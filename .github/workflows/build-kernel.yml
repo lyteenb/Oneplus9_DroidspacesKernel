@@ -46,9 +46,6 @@ jobs:
       CCACHE_HARDLINK: "true"
 
     steps:
-      - name: Checkout builder repository
-        uses: actions/checkout@v4
-
       - name: Free build space
         uses: easimon/maximize-build-space@master
         with:
@@ -58,6 +55,9 @@ jobs:
           remove-android: 'true'
           remove-haskell: 'true'
           remove-codeql: 'true'
+
+      - name: Checkout builder repository
+        uses: actions/checkout@v4
 
       - name: Install build dependencies and repo
         shell: bash
