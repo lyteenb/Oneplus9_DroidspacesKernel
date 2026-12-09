@@ -137,11 +137,17 @@ jobs:
         run: |
           set -euo pipefail
           cd "$GITHUB_WORKSPACE/kernel_workspace"
+          OPLUS_VND_ENV_CHG_OP9_PRO=yes \
           BUILD_CONFIG="$BUILD_CONFIG" \
           VARIANT="$VARIANT" \
           LTO="$LTO" \
           BUILD_KERNEL="$BUILD_KERNEL" \
           build/build.sh 2>&1 | tee "$GITHUB_WORKSPACE/kernel-build.log"
+
+          grep -q 'OPLUS_VND_ENV_CHG_OP9_PRO is yes' "$GITHUB_WORKSPACE/kernel-build.log" || {
+            echo "::error::OPLUS_VND_ENV_CHG_OP9_PRO=yes was not active during build!"
+            exit 1
+          }
 
       - name: Validate effective config and package artifacts
         shell: bash

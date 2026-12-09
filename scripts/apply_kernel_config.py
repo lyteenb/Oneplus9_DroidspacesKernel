@@ -89,6 +89,7 @@ def patch_build_config_lemonade(kernel_root: pathlib.Path) -> None:
     if marker in text:
         return
     addition = (
+        "\nexport OPLUS_VND_ENV_CHG_OP9_PRO=yes\n"
         "\nfunction preinstall_uapi_headers() {\n"
         "\t(cd ${KERNEL_DIR} && make \"${TOOL_ARGS[@]}\" O=${OUT_DIR} ${MAKE_ARGS} headers_install)\n"
         "}\n"
