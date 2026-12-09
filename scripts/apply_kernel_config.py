@@ -77,6 +77,27 @@ def apply_config(cfg_path: pathlib.Path) -> None:
     print(f"[OK] Updated {cfg_path} with {len(DESIRED_CONFIGS)} Droidspaces + BakaSU options")
 
 
+
+def patch_build_config_lemonade(kernel_root: pathlib.Path) -> None:
+    """Pre-install UAPI headers in POST_DEFCONFIG_CMDS to avoid a parallel make race
+    between top-level headers_install and BakaSU preinit_runner.mk."""
+    bc = kernel_root / "build.config.lemonade"
+    if not bc.is_file():
+        raise FileNotFoundError(f"build.config.lemonade not found: {bc}")
+    text = bc.read_text(encoding="utf-8")
+    marker = "preinstall_uapi_headers"
+    if marker in text:
+        return
+    addition = (
+        "\nfunction preinstall_uapi_headers() {\n"
+        "\t(cd ${KERNEL_DIR} && make \"${TOOL_ARGS[@]}\" O=${OUT_DIR} ${MAKE_ARGS} headers_install)\n"
+        "}\n"
+        "append_cmd POST_DEFCONFIG_CMDS 'preinstall_uapi_headers'\n"
+    )
+    bc.write_text(text.rstrip() + "\n" + addition, encoding="utf-8", newline="\n")
+    print(f"[OK] Added preinstall_uapi_headers to {bc}")
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         print(f"Usage: {sys.argv[0]} <kernel_root>", file=sys.stderr)
@@ -86,6 +107,7 @@ def main() -> int:
     if not cfg_path.is_file():
         raise FileNotFoundError(f"Config file not found: {cfg_path}")
     apply_config(cfg_path)
+    patch_build_config_lemonade(kernel_root)
     return 0
 
 
