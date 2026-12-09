@@ -1,0 +1,255 @@
+name: Build OnePlus 9 ColorOS 16 Droidspaces + BakaSU Kernel
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel_commit:
+        description: Pin toraidl/android_kernel_oppo_sm8350 commit
+        required: true
+        default: 'd804d350a5'
+        type: string
+      bakasu_ref:
+        description: BakaSU branch, tag, or commit
+        required: true
+        default: 'main'
+        type: string
+      lto_mode:
+        description: Clang LTO mode
+        required: true
+        default: 'thin'
+        type: choice
+        options:
+          - thin
+          - full
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-op9-droidspaces-bakasu
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: OnePlus 9 (5.4.254 QGKI / Droidspaces + BakaSU)
+    runs-on: ubuntu-24.04
+
+    env:
+      MANIFEST_REPO: https://github.com/toraidl/android_kernel_manifest.git
+      MANIFEST_BRANCH: oneplus/sm8350v_15.0.0_oneplus9pro
+      KERNEL_BRANCH: oneplus/sm8350v_15.0.0_oneplus9pro
+      BUILD_CONFIG: kernel/msm-5.4/build.config.lemonade
+      VARIANT: qgki
+      BUILD_KERNEL: "1"
+      CCACHE_COMPILERCHECK: "%compiler% -dumpmachine; %compiler% -dumpversion"
+      CCACHE_NOHASHDIR: "true"
+      CCACHE_HARDLINK: "true"
+
+    steps:
+      - name: Checkout builder repository
+        uses: actions/checkout@v4
+
+      - name: Free build space
+        uses: easimon/maximize-build-space@master
+        with:
+          root-reserve-mb: 8192
+          temp-reserve-mb: 2048
+          remove-dotnet: 'true'
+          remove-android: 'true'
+          remove-haskell: 'true'
+          remove-codeql: 'true'
+
+      - name: Install build dependencies and repo
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y \
+            bc binutils binutils-aarch64-linux-gnu bison build-essential ccache curl \
+            device-tree-compiler flex git kmod libelf-dev liblz4-tool \
+            libncurses-dev libssl-dev lz4 python3 rsync tar unzip zip zstd
+
+          mkdir -p "$HOME/bin"
+          curl -fsSL https://storage.googleapis.com/git-repo-downloads/repo -o "$HOME/bin/repo"
+          chmod +x "$HOME/bin/repo"
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+
+      - name: Sync kernel manifest and pin ColorOS 16 commit
+        shell: bash
+        env:
+          KERNEL_COMMIT: ${{ inputs.kernel_commit }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/kernel_workspace"
+          cd "$GITHUB_WORKSPACE/kernel_workspace"
+
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config --global color.ui false
+
+          repo init --depth=1 -u "$MANIFEST_REPO" -b "$MANIFEST_BRANCH"
+          repo sync -c --no-tags --no-clone-bundle -j"$(nproc)"
+
+          cd kernel/msm-5.4
+          remote_name="$(git remote | head -n1)"
+          git fetch --depth=80 "$remote_name" "$KERNEL_BRANCH"
+          git checkout --detach "$KERNEL_COMMIT"
+          echo "KERNEL_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+          git log -1 --oneline
+
+      - name: Integrate BakaSU (main / Manual Hook) and Droidspaces patches
+        shell: bash
+        env:
+          BAKASU_REF: ${{ inputs.bakasu_ref }}
+        run: |
+          set -euo pipefail
+          KROOT="$GITHUB_WORKSPACE/kernel_workspace/kernel/msm-5.4"
+          cd "$KROOT"
+
+          curl -LSs "https://raw.githubusercontent.com/Baka-SU/BakaSU/${BAKASU_REF}/kernel/setup.sh" | bash -s "$BAKASU_REF"
+          echo "BAKASU_SHA=$(git -C KernelSU rev-parse --short HEAD)" >> "$GITHUB_ENV"
+          echo "BAKASU_REV_COUNT=$(git -C KernelSU rev-list --count HEAD)" >> "$GITHUB_ENV"
+
+          python3 "$GITHUB_WORKSPACE/scripts/apply_droidspaces_kabi.py" "$KROOT"
+          python3 "$GITHUB_WORKSPACE/scripts/apply_bakasu_manual_hooks.py" "$KROOT"
+          python3 "$GITHUB_WORKSPACE/scripts/apply_kernel_config.py" "$KROOT"
+
+          echo "=== Kernel diff stat ==="
+          git diff --stat
+          git diff --check
+
+          # Commit tracked patches locally so kernel build version is clean
+          git add -u
+          GIT_AUTHOR_DATE=2026-01-01T00:00:00Z \
+          GIT_COMMITTER_DATE=2026-01-01T00:00:00Z \
+            git commit --no-gpg-sign -m "oneplus9: add Droidspaces kABI + BakaSU manual hooks"
+
+      - name: Configure ccache
+        uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: op9-cos16-droidspaces-bakasu-${{ inputs.lto_mode }}
+          max-size: 2G
+
+      - name: Build kernel
+        shell: bash
+        env:
+          LTO: ${{ inputs.lto_mode }}
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/kernel_workspace"
+          BUILD_CONFIG="$BUILD_CONFIG" \
+          VARIANT="$VARIANT" \
+          LTO="$LTO" \
+          BUILD_KERNEL="$BUILD_KERNEL" \
+          build/build.sh 2>&1 | tee "$GITHUB_WORKSPACE/kernel-build.log"
+
+      - name: Validate effective config and package artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/kernel_workspace"
+
+          config_path="$(find out -type f -path '*/kernel/msm-5.4/.config' -printf '%T@ %p\n' | sort -nr | head -n1 | cut -d' ' -f2-)"
+          dist_dir="$(find out -maxdepth 3 -type d -name dist | head -n1)"
+          image_path="$dist_dir/Image"
+          symvers_path="$dist_dir/Module.symvers"
+
+          echo "Effective config: $config_path"
+          echo "Dist dir: $dist_dir"
+          test -f "$config_path"
+          test -f "$image_path"
+          test -f "$symvers_path"
+
+          cp "$config_path" "$GITHUB_WORKSPACE/effective.config"
+
+          require_y() {
+            grep -qx "${1}=y" "$config_path" || {
+              echo "::error::Required config $1 is NOT enabled (=y)"
+              exit 1
+            }
+          }
+          require_off() {
+            if grep -Eq "^${1}=(y|m)$" "$config_path"; then
+              echo "::error::Config $1 MUST NOT be enabled"
+              exit 1
+            fi
+          }
+
+          # ColorOS 16 / QGKI / kABI baseline
+          require_y CONFIG_OPLUS_SYSTEM_KERNEL_QCOM
+          require_y CONFIG_EROFS_FS
+          require_y CONFIG_MODVERSIONS
+          require_y CONFIG_KALLSYMS_ALL
+          require_y CONFIG_BPF_SYSCALL
+
+          # BakaSU Manual Hook (no SUSFS)
+          require_y CONFIG_KSU
+          require_y CONFIG_KSU_MANUAL_HOOK
+          require_y CONFIG_KSU_MANUAL_HOOK_AUTO_SETUID_HOOK
+          require_y CONFIG_KSU_MANUAL_HOOK_AUTO_INITRC_HOOK
+          require_y CONFIG_KSU_MANUAL_HOOK_AUTO_INPUT_HOOK
+          require_off CONFIG_KSU_SUSFS
+          require_off CONFIG_KSU_TRACEPOINT_HOOK
+
+          # Droidspaces GKI Required + Optional
+          for sym in \
+            CONFIG_SYSCTL CONFIG_SYSVIPC CONFIG_POSIX_MQUEUE \
+            CONFIG_NAMESPACES CONFIG_PID_NS CONFIG_UTS_NS CONFIG_IPC_NS CONFIG_USER_NS CONFIG_NET_NS \
+            CONFIG_SECCOMP CONFIG_SECCOMP_FILTER \
+            CONFIG_CGROUPS CONFIG_CGROUP_SCHED CONFIG_CGROUP_FREEZER CONFIG_CGROUP_CPUACCT \
+            CONFIG_MEMCG CONFIG_MEMCG_SWAP CONFIG_MEMCG_SWAP_ENABLED CONFIG_CPUSETS \
+            CONFIG_DEVTMPFS CONFIG_OVERLAY_FS \
+            CONFIG_VETH CONFIG_BRIDGE CONFIG_NETFILTER_XT_MATCH_ADDRTYPE \
+            CONFIG_IP_NF_NAT CONFIG_NF_NAT CONFIG_IP_NF_TARGET_MASQUERADE \
+            CONFIG_IP6_NF_NAT CONFIG_IP6_NF_TARGET_MASQUERADE CONFIG_MACVLAN \
+            CONFIG_IP_NF_TARGET_REJECT CONFIG_IP6_NF_TARGET_REJECT \
+            CONFIG_NETFILTER_XT_TARGET_LOG CONFIG_NETFILTER_XT_MATCH_RECENT \
+            CONFIG_IP_SET CONFIG_IP_SET_HASH_IP CONFIG_IP_SET_HASH_NET CONFIG_NETFILTER_XT_SET \
+            CONFIG_TMPFS_POSIX_ACL CONFIG_TMPFS_XATTR; do
+            require_y "$sym"
+          done
+
+          # kABI safety guardrails
+          require_off CONFIG_CFS_BANDWIDTH
+          require_off CONFIG_CGROUP_PIDS
+
+          echo "=== Kernel banner ==="
+          strings "$image_path" | grep -m1 "Linux version 5.4." || true
+          echo "=== Exported symbols count ==="
+          wc -l "$symvers_path"
+
+          mkdir -p "$GITHUB_WORKSPACE/release_out"
+          cp "$image_path" "$GITHUB_WORKSPACE/release_out/Image"
+          cp "$symvers_path" "$GITHUB_WORKSPACE/release_out/Module.symvers"
+          cp "$config_path" "$GITHUB_WORKSPACE/release_out/effective.config"
+          if [[ -f "$dist_dir/System.map" ]]; then
+            cp "$dist_dir/System.map" "$GITHUB_WORKSPACE/release_out/System.map"
+          fi
+
+          # Also prepare AnyKernel3 zip (Image-only, no dtb override for boot v3 safety)
+          if [[ -d ak3 ]]; then
+            rm -rf ak3/.git ak3/Image ak3/dtb
+            cp "$image_path" ak3/Image
+            sed -i '/mv \$home\/dtb/d' ak3/anykernel.sh || true
+            (cd ak3 && zip -r9 "$GITHUB_WORKSPACE/release_out/OnePlus9-COS16-Droidspaces-BakaSU-${BAKASU_SHA}.zip" .)
+          fi
+
+          (cd "$GITHUB_WORKSPACE/release_out" && sha256sum * > SHA256SUMS)
+          cat "$GITHUB_WORKSPACE/release_out/SHA256SUMS"
+
+      - name: Upload kernel artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: OnePlus9-COS16-Droidspaces-BakaSU
+          path: release_out
+          if-no-files-found: error
+
+      - name: Upload failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-failure-diagnostics
+          path: |
+            kernel-build.log
+            effective.config
+          if-no-files-found: ignore

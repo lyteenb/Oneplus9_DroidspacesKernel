@@ -1,0 +1,7 @@
+*.img
+*.zip
+*.log
+*.tmp
+artifacts/
+out/
+__pycache__/
