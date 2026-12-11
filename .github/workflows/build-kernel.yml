@@ -111,6 +111,7 @@ jobs:
           echo "BAKASU_REV_COUNT=$(git -C KernelSU rev-list --count HEAD)" >> "$GITHUB_ENV"
 
           python3 "$GITHUB_WORKSPACE/scripts/apply_droidspaces_kabi.py" "$KROOT"
+          python3 "$GITHUB_WORKSPACE/scripts/apply_nftables_kabi.py" "$KROOT"
           python3 "$GITHUB_WORKSPACE/scripts/apply_bakasu_manual_hooks.py" "$KROOT"
           python3 "$GITHUB_WORKSPACE/scripts/apply_kernel_config.py" "$KROOT"
 
@@ -211,7 +212,11 @@ jobs:
             CONFIG_IP_NF_TARGET_REJECT CONFIG_IP6_NF_TARGET_REJECT \
             CONFIG_NETFILTER_XT_TARGET_LOG CONFIG_NETFILTER_XT_MATCH_RECENT \
             CONFIG_IP_SET CONFIG_IP_SET_HASH_IP CONFIG_IP_SET_HASH_NET CONFIG_NETFILTER_XT_SET \
-            CONFIG_TMPFS_POSIX_ACL CONFIG_TMPFS_XATTR; do
+            CONFIG_TMPFS_POSIX_ACL CONFIG_TMPFS_XATTR \
+            CONFIG_NF_TABLES CONFIG_NF_TABLES_INET CONFIG_NF_TABLES_SET \
+            CONFIG_NFT_COMPAT CONFIG_NFT_CT CONFIG_NFT_NAT CONFIG_NFT_MASQ \
+            CONFIG_NFT_REDIR CONFIG_NFT_REJECT CONFIG_NFT_REJECT_INET \
+            CONFIG_NFT_SOCKET CONFIG_NFT_TPROXY CONFIG_NFT_FIB_INET; do
             require_y "$sym"
           done
 
